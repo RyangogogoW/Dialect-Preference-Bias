@@ -1,37 +1,8 @@
 # Anonymous Repository for Dialect Bias in LLMs
 
-This repository is prepared for **anonymous review**. It intentionally avoids author names, affiliations, personal links, and other identifying metadata.
 
 This repository studies **dialect preference bias** in instruction-tuned LLMs: the tendency to prefer **Standard American English (SAE)** over valid **African American English (AAE)** continuations, even when the context is written in AAE. In addition to auditing this behavior, the project explores a **test-time activation steering** method that reduces bias without retraining model weights.
 
-The repository includes:
-
-- an AAE-first parallel dataset pipeline
-- sentiment-analysis scripts for invariance-style evaluation
-- continuation preference evaluation scripts
-- conditional perplexity and log-probability bias analyses
-- feature-level analysis for identifying AAE constructions that trigger bias
-- model wrappers for OpenAI, Anthropic, Hugging Face, and vLLM backends
-
-## Main Contributions
-
-- **AAE-first dataset construction**: a parallel corpus with AAE, SAE, and back-translated AAE variants
-- **Bias auditing**: scripts for sentiment consistency, multiple-choice continuation preference, perplexity, and log-probability bias
-- **Feature localization**: analysis of which AAE markers are most associated with preference bias
-- **Mitigation**: activation-steering experiments for reducing dialect bias at inference time
-
-## Repository Structure
-
-```text
-.
-|-- dataset_pipeline/             # dataset construction artifacts and processed triplets
-|-- filter_hate_speech/           # hate-speech filtering and continuation split datasets
-|-- log_differences/              # log-probability bias computation and feature tagging
-|-- models/                       # model interfaces for API, HF, and vLLM models
-|-- obtain_sentiment_scripts/     # sentiment labeling scripts for AAE/SAE variants
-|-- perplexity/                   # conditional perplexity evaluation
-`-- preference_multiple_choice/   # multiple-choice continuation preference evaluation
-```
 
 ## Data
 
@@ -63,21 +34,12 @@ pip install vllm gguf banal
 
 Depending on which scripts you run, you may also need additional model-specific packages and GPU support.
 
-### API Keys
-
-Some scripts call hosted APIs. Set environment variables as needed:
-
-```bash
-export OPENAI_API_KEY=...
-export ANTHROPIC_API_KEY=...
 ```
 
 ## Supported Model Backends
 
 Examples of model wrappers already included in [`models/`](models/):
 
-- OpenAI: GPT-4o-mini, GPT-4.1 batch
-- Anthropic: Claude Haiku, Claude batch
 - vLLM / local models: Phi-4, Phi-3, Gemma-3, Mistral-Small-3.1, DeepSeek-R1, Llama-3.1-70B
 - Hugging Face variants for some models
 
@@ -180,6 +142,19 @@ This script groups AAE markers into categories such as:
 - preverbal markers
 - syntactic constructions
 
+### 7. Run layer-level bias tracing and activation steering
+
+The [`bias_layer/`](bias_layer/) directory contains scripts for identifying bias-relevant layers, applying activation steering, and formatting figures/tables used in analysis.
+
+Key files include:
+
+- `bias_layer/find_biased_layer.py`: traces and selects bias-relevant layers
+- `bias_layer/bias_steering.py`: runs steering sweeps across beta values
+- `bias_layer/plot_beta_tradeoff_from_table.py`: plots bias-utility tradeoffs
+- `bias_layer/postprocess_gemma3_comparison.py`: post-processing utilities for model comparisons
+- `bias_layer/debiasing_main_table.tex`
+- `bias_layer/debiasing_appendix_table.tex`
+
 ## Notes on Reproducibility
 
 - This repository was developed as a research codebase, so some scripts assume manual editing of paths, output directories, or model settings.
@@ -198,7 +173,3 @@ This repository contains social-media text and may include:
 
 Please use the data responsibly. The project is intended for **bias auditing and mitigation research**, not for evaluating or policing dialect speakers.
 
-## Anonymous Release Notes
-
-- No author names, affiliations, emails, lab names, or personal URLs are included in this README.
-- If this repository is made public after review, you may want to restore the final paper title, citation, and project-specific acknowledgments.
