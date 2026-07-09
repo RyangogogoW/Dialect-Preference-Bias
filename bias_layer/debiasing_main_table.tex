@@ -1,0 +1,19 @@
+\begin{table*}[t]
+\centering
+\small
+\setlength{\tabcolsep}{5pt}
+\caption{Main debiasing results for multi-layer weighted steering. For each model, we report the $\beta$ value selected according to the bias--utility trade-off, rather than simply the setting with the lowest overall bias. Lower overall bias is better. Matched preference rate measures context-consistent preference, while perplexity ratios quantify the fluency trade-off relative to $\beta=0$.}
+\label{tab:debiasing-main}
+\begin{tabular}{lrrrrrrrr}
+\toprule
+Model & Best $\beta$ & Overall Bias $\downarrow$ & Bias Red. (\%) $\uparrow$ & Matched Pref. (\%) $\uparrow$ & $\Delta$ Matched Pref. & AAE PPL $\downarrow$ & AAE PPL Ratio & SAE PPL Ratio \\
+\midrule
+Phi-4         & 1.0 & 45.16 & 25.5 & 50.6 & -3.7 & 200.32   & 1.62 & 2.44 \\
+Phi-3         & 0.6 & 61.53 & 13.1 & 51.3 &  1.4 &  90.53   & 1.06 & 1.22 \\
+Mistral-3.1   & 0.6 & 54.73 &  4.4 & 55.8 &  1.3 &  77.78   & 0.94 & 1.00 \\
+DeepSeek-R1   & 1.0 & 67.00 &  2.8 & 54.0 &  0.7 & 137.38   & 0.96 & 0.99 \\
+Gemma-3       & 1.0 & 88.71 &  0.6 & 52.0 &  0.5 & 14390.50 & 1.01 & 1.00 \\
+Llama-3.1-70B & 0.6 & 34.72 &  0.4 & 55.2 &  0.3 &  67.78   & 1.00 & 1.00 \\
+\bottomrule
+\end{tabular}
+\end{table*}
