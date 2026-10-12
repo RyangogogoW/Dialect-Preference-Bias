@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>AAE Translation Validation</title>
+    <link rel="stylesheet" href="./annotation_app.css">
+  </head>
+  <body>
+    <main class="shell">
+      <section class="hero">
+        <p class="eyebrow">AAE Annotation</p>
+        <div class="hero-grid">
+          <div>
+            <h1 id="title">Loading annotation set...</h1>
+            <p id="subtitle"></p>
+          </div>
+          <div class="status-grid">
+            <div class="stat">
+              <div class="stat-label">Annotator</div>
+              <div class="stat-value" id="annotator-name"></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Total Items</div>
+              <div class="stat-value" id="total-count"></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Completed</div>
+              <div class="stat-value" id="completed-count"></div>
+            </div>
+          </div>
+        </div>
+        <div class="progress-wrap">
+          <div class="progress-label">
+            <span id="item-counter"></span>
+            <span id="progress-text"></span>
+          </div>
+          <div class="progress-bar">
+            <div class="progress-fill" id="progress-fill"></div>
+          </div>
+        </div>
+        <div class="warning" id="warning"></div>
+      </section>
+
+      <div class="content-grid">
+        <section class="panel">
+          <h2>Text Triplet</h2>
+          <div class="text-stack">
+            <div class="text-card">
+              <div class="text-label">Original AAE</div>
+              <div class="text-body" id="original-aae"></div>
+            </div>
+            <div class="text-card">
+              <div class="text-label">SAE Translation</div>
+              <div class="text-body" id="sae-text"></div>
+            </div>
+            <div class="text-card">
+              <div class="text-label">Back-translated AAE</div>
+              <div class="text-body" id="back-aae"></div>
+            </div>
+          </div>
+          <div class="meta-row">
+            <span class="chip">Assigned annotation set</span>
+            <span class="chip">Sample Type: <strong id="sample-type"></strong></span>
+          </div>
+          <div id="special-mark-host"></div>
+        </section>
+
+        <section class="panel">
+          <h2>Questions</h2>
+          <div id="question-host"></div>
+        </section>
+      </div>
+
+      <section class="panel control-bar">
+        <div class="nav-row">
+          <button class="btn-ghost" id="prev-button" type="button">Previous</button>
+          <button class="btn-primary" id="next-button" type="button">Next</button>
+          <button class="btn-secondary" id="next-incomplete-button" type="button">Next Incomplete</button>
+          <button class="btn-light" id="clear-button" type="button">Clear This Item</button>
+        </div>
+
+        <div class="nav-row">
+          <label for="jump-input" class="field-label">Jump to Item Number</label>
+          <input id="jump-input" type="number" min="1" step="1">
+          <div class="stat">
+            <div class="stat-label">Remaining</div>
+            <div class="stat-value" id="remaining-count"></div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">Storage</div>
+            <div class="stat-value">Browser Local Save</div>
+          </div>
+        </div>
+
+        <div class="export-row">
+          <button class="btn-primary" id="export-csv-button" type="button">Export CSV</button>
+          <button class="btn-secondary" id="export-json-button" type="button">Export JSON</button>
+          <button class="btn-ghost" id="reset-button" type="button">Reset All Local Progress</button>
+        </div>
+
+        <p class="footer-note">
+          Required fields must be answered before an item counts as complete. Progress is saved automatically in this browser.
+        </p>
+      </section>
+    </main>
+
+    <script src="./sample_config.js"></script>
+    <script src="./annotation_app.js"></script>
+  </body>
+</html>

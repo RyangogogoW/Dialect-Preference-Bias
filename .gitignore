@@ -1,0 +1,48 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Notebook and editor state
+.ipynb_checkpoints/
+.vscode/
+.idea/
+
+# Credentials and machine-local configuration
+.env
+.env.*
+!.env.example
+human_validation/sample_config.js
+annotations/
+*_annotations_*.csv
+*_annotations_*.json
+
+# Inputs written by data/prepare_inputs.py
+dataset_pipeline/*.csv
+
+# Generated experiment outputs
+outputs/
+results/
+sentiment_results/
+output_evaluations/
+causal_tracing_outputs/
+*bias_layer_steering/
+*.log
+
+# Model caches and checkpoints
+checkpoints/
+models_cache/
+offload/
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.gguf
+
+# OS files
+.DS_Store
+Thumbs.db
