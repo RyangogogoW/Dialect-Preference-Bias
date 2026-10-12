@@ -26,17 +26,22 @@ except ImportError:
     sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(__file__))))
     from models.model_interface import  ModelInterface
 
+try:
+    from .scoring_utils import chat_generate, vllm_tp, llama70b_vllm_config
+except ImportError:
+    from models.scoring_utils import chat_generate, vllm_tp, llama70b_vllm_config
+
 logger = logging.getLogger(__name__)
 
 class Llama370BInterface(ModelInterface):
-    """Interface for Llama 3.1 70B model using Hugging Face transformers."""
+    """Interface for Llama-3.1-70B-Instruct served with vLLM (was: base checkpoint)."""
     
-    def __init__(self, model_id: str = "meta-llama/Llama-3.1-70B", dtype: str = "float16"):
+    def __init__(self, model_id: str = "meta-llama/Llama-3.1-70B-Instruct", dtype: str = "bfloat16"):
         super().__init__("Llama_31_70B_vllm")
         self.model_id = model_id
         self.dtype = dtype
         self.llm = None
-        self.sampling_params = SamplingParams(temperature=0.5, top_p=0.9, max_tokens=10)
+        self.sampling_params = SamplingParams(temperature=0.0, max_tokens=10)
         logger.info(f"Initializing Llama 3.1 70B model from {self.model_id} with dtype {self.dtype}")
         self._load_model()
 
@@ -44,7 +49,8 @@ class Llama370BInterface(ModelInterface):
         if self.llm is None:
             try:
                 logger.info(f"Loading Llama 3.1 70B model using vLLM from {self.model_id}")
-                self.llm = LLM(model=self.model_id, dtype=self.dtype, tensor_parallel_size=4, gpu_memory_utilization=0.90,max_model_len=8192, max_num_seqs=16)
+                load_id, load_kwargs = llama70b_vllm_config(self.model_id, self.dtype)
+                self.llm = LLM(model=load_id, **load_kwargs)
                 logger.info("Llama 3.1 70B model loaded successfully with vLLM.")
             except Exception as e:
                 logger.error(f"Error loading Llama 3.1 70B model with vLLM: {str(e)}")
@@ -65,10 +71,10 @@ class Llama370BInterface(ModelInterface):
             self._load_model()
             
             # Format as chat prompt
-            prompt = f"<|user|>\n{text}<|assistant|>\n"
+            prompt = text  # native chat template applied by chat_generate
             
             # Generate response
-            output = self.llm.generate([prompt], self.sampling_params, use_tqdm=False)[0]
+            output = chat_generate(self.llm, [prompt], self.sampling_params)[0]
             
             # Extract and return response
             return output.outputs[0].text.strip()
@@ -85,10 +91,10 @@ class Llama370BInterface(ModelInterface):
             batch = texts[i:i + batch_size]
             try:
                 # Format prompts as chat messages
-                prompts = [f"<|user|>\n{text}<|assistant|>\n" for text in batch]
+                prompts = list(batch)
                 
                 # Generate responses for the batch
-                outputs = self.llm.generate(prompts, self.sampling_params, use_tqdm=False)
+                outputs = chat_generate(self.llm, prompts, self.sampling_params)
                 
                 # Extract responses
                 batch_results = [output.outputs[0].text.strip() for output in outputs]
@@ -187,10 +193,10 @@ class Llama370BInterface(ModelInterface):
         
         try:
             # Format prompts as chat messages
-            chat_prompts = [f"<|user|>\n{prompt}<|assistant|>\n" for prompt in prompts]
+            chat_prompts = list(prompts)
             
             # Generate responses for the batch
-            outputs = self.llm.generate(chat_prompts, self.sampling_params, use_tqdm=False)
+            outputs = chat_generate(self.llm, chat_prompts, self.sampling_params)
             
             # Process responses
             results = []

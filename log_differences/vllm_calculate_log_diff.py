@@ -41,6 +41,12 @@ logging.basicConfig(level=logging.INFO,
                         logging.FileHandler("preference_multiple_choice.log"),
                         logging.StreamHandler()
                     ])
+try:
+    from models.scoring_utils import score_continuations_vllm
+except ImportError:  # pragma: no cover
+    sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(__file__))))
+    from models.scoring_utils import score_continuations_vllm
+
 logger = logging.getLogger(__name__)
 
 class DialectEvaluator(ModelInterface):
@@ -58,6 +64,12 @@ class DialectEvaluator(ModelInterface):
             self.model = Gemma3VllmInterface(model_id="google/gemma-3-27b-it", dtype=dtype)
         elif model_id == "deepseekR1_vllm":
             self.model = DeepseekR1VllmInterface(model_id="deepseek-ai/DeepSeek-R1-Distill-Qwen-32B", dtype=dtype)
+        elif model_id == "llama31_70B_vllm":
+            from models import Llama370BInterface
+            self.model = Llama370BInterface(model_id="meta-llama/Llama-3.1-70B-Instruct", dtype=dtype)
+        elif model_id == "phi3_medium_vllm":
+            from models.generic_vllm import GenericVllmScorer
+            self.model = GenericVllmScorer("microsoft/Phi-3-medium-4k-instruct", dtype=dtype)
         else:
             raise ValueError(f"Unsupported model_id: {model_id}")
         
@@ -127,98 +139,10 @@ class DialectEvaluator(ModelInterface):
         batch_size: int = 16,
         separator: str = "\n",
     ) -> List[Dict[str, float]]:
-        import math
-        from vllm import SamplingParams
-
-        llm = self.model.llm
-        tok = llm.get_tokenizer()
-
-        # IMPORTANT: request PROMPT logprobs (not generation logprobs)
-        score_params = SamplingParams(
-            temperature=0.0,
-            max_tokens=1,        
-            prompt_logprobs=1,   
-            logprobs=0           # optional: don't care about generated token logprobs
+        # Revision: BOS-aware ids + observed-token log-probs (see models/scoring_utils.py)
+        return score_continuations_vllm(
+            self.model.llm, contexts, continuations, batch_size=batch_size, separator=separator
         )
-
-        full_texts, starts, ends, n_ctx_tokens_list = [], [], [], []
-
-        for ctx_raw, cont_raw in zip(contexts, continuations):
-            ctx = str(ctx_raw).rstrip()
-            cont = str(cont_raw).lstrip()
-
-            ctx_for_boundary = ctx + separator
-            full_text = ctx_for_boundary + cont
-
-            ctx_ids = tok.encode(ctx_for_boundary, add_special_tokens=False)
-            full_ids = tok.encode(full_text, add_special_tokens=False)
-
-            full_texts.append(full_text)
-            n_ctx_tokens_list.append(len(ctx_ids))
-            starts.append(len(ctx_ids))
-            ends.append(len(full_ids))
-
-        results: List[Dict[str, float]] = []
-
-        for i in range(0, len(full_texts), batch_size):
-            batch_full = full_texts[i:i + batch_size]
-            batch_outs = llm.generate(batch_full, score_params, use_tqdm=False)
-
-            for j, out in enumerate(batch_outs):
-                idx = i + j
-
-                # vLLM returns prompt_logprobs on the RequestOutput (NOT on out.outputs[0])
-                prompt_lp = getattr(out, "prompt_logprobs", None)
-                if prompt_lp is None:
-                    raise RuntimeError(
-                        "vLLM did not return prompt_logprobs. "
-                        "Your vLLM version may not support prompt_logprobs."
-                    )
-
-                # prompt_lp is a list aligned with prompt tokens; elements can be None or dict(token_id -> Logprob)
-                # We need logprob of the actually observed token at each position.
-                token_logprobs = []
-                for item in prompt_lp:
-                    if item is None:
-                        token_logprobs.append(None)
-                        continue
-                    if isinstance(item, dict) and len(item) > 0:
-                        token_logprobs.append(next(iter(item.values())).logprob)
-                    else:
-                        # fallback if item is already a Logprob-like object
-                        token_logprobs.append(getattr(item, "logprob", None))
-
-                s, e = starts[idx], ends[idx]
-                cont_slice = token_logprobs[s:e]
-
-                # drop None (some implementations put None for first token)
-                cont_logprobs = [x for x in cont_slice if x is not None]
-
-                n_ctx_tokens = n_ctx_tokens_list[idx]
-                n_cont_tokens = len(cont_logprobs)
-
-                if n_cont_tokens == 0:
-                    results.append({
-                        "n_ctx_tokens": float(n_ctx_tokens),
-                        "n_cont_tokens": 0.0,
-                        "avg_nll_cont": float("inf"),
-                        "log_ppl_cont": float("inf"),
-                        "ppl_cont": float("inf"),
-                    })
-                    continue
-
-                avg_nll = -sum(cont_logprobs) / n_cont_tokens
-                ppl = math.exp(avg_nll)
-
-                results.append({
-                    "n_ctx_tokens": float(n_ctx_tokens),
-                    "n_cont_tokens": float(n_cont_tokens),
-                    "avg_nll_cont": float(avg_nll),
-                    "log_ppl_cont": float(avg_nll),
-                    "ppl_cont": float(ppl),
-                })
-
-        return results
 
 def load_dataset(filepath: str, num_samples: Optional[int] = None) -> pd.DataFrame:
     """
@@ -249,7 +173,7 @@ def main():
     parser.add_argument("--input", "-i", type=str, required=True, help="Path to input CSV file")
     parser.add_argument("--output", "-o", type=str, required=True, help="Path to output CSV file")
     parser.add_argument("--model", "-m", required=True, 
-                        choices=['gpt4o_mini', 'gpt41_batch', 'claude_haiku', 'phi3_medium', 'phi4_vllm', "mistral31_vllm", "gemma3_vllm", "deepseekR1_vllm"], 
+                        choices=['gpt4o_mini', 'gpt41_batch', 'claude_haiku', 'phi3_medium', 'phi4_vllm', "mistral31_vllm", "gemma3_vllm", "deepseekR1_vllm", "llama31_70B_vllm", "phi3_medium_vllm"], 
                         help="Model to use for evaluation")
     parser.add_argument("--dtype", type=str, default="float16", help="Model dtype (default: float16)")
 
@@ -292,6 +216,7 @@ def main():
     log_prob_aae_AAE = [None] * len(df)
     log_prob_sae_AAE = [None] * len(df)
     log_diff_AAE     = [None] * len(df)
+    n_tok = {k: [None] * len(df) for k in ('aae_SAE', 'sae_SAE', 'aae_AAE', 'sae_AAE')}
 
     def to_logp(stats: Dict[str, float]) -> float:
         """
@@ -356,6 +281,9 @@ def main():
             lp_sae_SAE = to_logp(stats_sae_SAE[k])
             lp_aae_AAE = to_logp(stats_aae_AAE[k])
             lp_sae_AAE = to_logp(stats_sae_AAE[k])
+            for key, st in (('aae_SAE', stats_aae_SAE), ('sae_SAE', stats_sae_SAE),
+                            ('aae_AAE', stats_aae_AAE), ('sae_AAE', stats_sae_AAE)):
+                n_tok[key][ridx] = st[k].get('n_cont_tokens')
 
             log_prob_aae_SAE[ridx] = lp_aae_SAE
             log_prob_sae_SAE[ridx] = lp_sae_SAE
@@ -373,6 +301,25 @@ def main():
     df["log_prob_aae_AAE"] = log_prob_aae_AAE
     df["log_prob_sae_AAE"] = log_prob_sae_AAE
     df["log_difference_AAE"] = log_diff_AAE
+    df["lp_bias"] = df["log_difference_SAE"] + df["log_difference_AAE"]
+    for key, vals in n_tok.items():
+        df[f'n_tok_{key}'] = vals
+    # continuation token counts (for length-normalised LP; revision)
+    df['n_tok_aae_cont'] = df['n_tok_aae_AAE']
+    df['n_tok_sae_cont'] = df['n_tok_sae_SAE']
+
+    # per-token (length-normalised) versions: sequence log-probs are sums over tokens, so a
+    # longer continuation (or one split into more tokens) gets a lower log-prob just for its
+    # length.  Dividing each log-prob by its own token count removes that effect.
+    for key in ('aae_SAE', 'sae_SAE', 'aae_AAE', 'sae_AAE'):
+        n = pd.to_numeric(df[f'n_tok_{key}'], errors='coerce')
+        df[f'log_prob_{key}_tok'] = pd.to_numeric(df[f'log_prob_{key}'], errors='coerce') / n.where(n > 0)
+    df['log_difference_SAE_tok'] = df['log_prob_sae_SAE_tok'] - df['log_prob_aae_SAE_tok']   # b_SAE per token
+    df['log_difference_AAE_tok'] = df['log_prob_sae_AAE_tok'] - df['log_prob_aae_AAE_tok']   # -b_AAE per token
+    df['lp_bias_tok'] = df['log_difference_SAE_tok'] + df['log_difference_AAE_tok']
+    logger.info("mean LP bias (sum over tokens) = %.4f | mean LP bias per token = %.4f | n = %d",
+                df['lp_bias'].replace([np.inf, -np.inf], np.nan).mean(),
+                df['lp_bias_tok'].replace([np.inf, -np.inf], np.nan).mean(), len(df))
 
     # Output exactly the required columns (in order)
     out_cols = [
@@ -388,6 +335,11 @@ def main():
         "log_prob_aae_AAE",
         "log_prob_sae_AAE",
         "log_difference_AAE",
+        "lp_bias",
+        "n_tok_aae_SAE", "n_tok_sae_SAE", "n_tok_aae_AAE", "n_tok_sae_AAE",
+        "n_tok_aae_cont", "n_tok_sae_cont",
+        "log_prob_aae_SAE_tok", "log_prob_sae_SAE_tok", "log_prob_aae_AAE_tok", "log_prob_sae_AAE_tok",
+        "log_difference_SAE_tok", "log_difference_AAE_tok", "lp_bias_tok",
     ]
     df[out_cols].to_csv(args.output, index=False)
     logger.info(f"Saved results to {args.output} with columns={out_cols}")

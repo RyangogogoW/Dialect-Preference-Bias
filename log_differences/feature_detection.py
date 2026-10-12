@@ -69,9 +69,16 @@ def main():
     parser.add_argument("--log-diff-sae-context", type=str, default="log_difference_SAE")
     parser.add_argument("--log-diff-aae-context", type=str, default="log_difference_AAE")
 
-    # if your CSV already has delta you can point to it; otherwise we will auto-create it
-    parser.add_argument("--delta-column", type=str, default="delta_SAE_minus_AAE",
-                        help="Column name to use/store Δ = log_difference_SAE - log_difference_AAE")
+    # If the CSV already has LP you can point to it; otherwise it is recomputed.
+    parser.add_argument(
+        "--delta-column",
+        type=str,
+        default="lp_bias",
+        help=(
+            "Column used for LP = log_difference_SAE + log_difference_AAE, "
+            "matching Eq. (LP) in the paper."
+        ),
+    )
 
     args = parser.parse_args()
 
@@ -108,20 +115,24 @@ def main():
         print("Feature effect analysis skipped. Rerun with --has-log-differences to analyze.")
         return
 
-    # --- delta creation: delta = log_difference_SAE - log_difference_AAE ---
+    # Each log-difference is log P(SAE continuation | context) minus
+    # log P(AAE continuation | context). The paper's LP is their sum.
     if args.log_diff_sae_context not in df_analysis.columns or args.log_diff_aae_context not in df_analysis.columns:
         raise ValueError(
             f"Missing '{args.log_diff_sae_context}' or '{args.log_diff_aae_context}' in CSV. "
-            f"Your screenshot suggests you have them; please confirm column names."
+            f"Please check the column names."
         )
 
     df_analysis[args.log_diff_sae_context] = pd.to_numeric(df_analysis[args.log_diff_sae_context], errors="coerce")
     df_analysis[args.log_diff_aae_context] = pd.to_numeric(df_analysis[args.log_diff_aae_context], errors="coerce")
 
-    # create / overwrite delta column
-    df_analysis[args.delta_column] = df_analysis[args.log_diff_sae_context] - df_analysis[args.log_diff_aae_context]
+    # Create / overwrite the LP column.
+    df_analysis[args.delta_column] = (
+        df_analysis[args.log_diff_sae_context]
+        + df_analysis[args.log_diff_aae_context]
+    )
 
-    print("\n--- Effect of AAE Grammar Features on Δ (log_difference_SAE - log_difference_AAE) ---")
+    print("\n--- Effect of AAE Grammar Features on LP ---")
 
     results = {}
     for category in tqdm(AAE_GRAMMAR_DICTIONARY.keys(), desc="Analyzing AAE features"):
@@ -150,7 +161,7 @@ def main():
     results_df = pd.DataFrame.from_dict(results, orient="index")
     results_df.index.name = "AAE_Grammar_Feature"
 
-    print("\nResults: Effect of AAE features on Δ")
+    print("\nResults: Effect of AAE features on LP")
     print(results_df)
 
     results_path = args.output.replace(".csv", "_aae_feature_effects.csv")

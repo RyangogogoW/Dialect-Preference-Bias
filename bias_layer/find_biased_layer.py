@@ -421,6 +421,29 @@ def load_text_tokenizer(
 ):
     from transformers import AutoTokenizer
 
+    # Mistral 3 repositories may advertise LlamaTokenizer in tokenizer_config,
+    # even though their actual vocabulary is Tekken (tekken.json) rather than a
+    # SentencePiece tokenizer.model. Prefer the native cached Tekken tokenizer
+    # before AutoTokenizer has a chance to follow that incompatible mapping.
+    if should_fix_mistral_regex(model_path):
+        local_model_path = Path(model_path)
+        if not local_model_path.is_dir():
+            from transformers.utils.hub import cached_file
+
+            try:
+                cached_config = cached_file(model_path, "config.json", local_files_only=True)
+            except OSError:
+                cached_config = None
+            if cached_config is not None:
+                local_model_path = Path(cached_config).parent
+
+        if local_model_path.is_dir() and (local_model_path / "tekken.json").is_file():
+            try:
+                from transformers import MistralCommonTokenizer
+            except ImportError:
+                from transformers.tokenization_mistral_common import MistralCommonTokenizer
+            return MistralCommonTokenizer.from_pretrained(str(local_model_path))
+
     tokenizer_kwargs = {
         "trust_remote_code": trust_remote_code,
         "use_fast": use_fast,
@@ -430,8 +453,41 @@ def load_text_tokenizer(
 
     try:
         return AutoTokenizer.from_pretrained(model_path, **tokenizer_kwargs)
-    except TypeError:
-        if "fix_mistral_regex" not in tokenizer_kwargs:
+    except ValueError as exc:
+        error_text = str(exc)
+        mistral_common_kwarg_error = (
+            should_fix_mistral_regex(model_path)
+            and "MistralCommonTokenizer.from_pretrained" in error_text
+            and "_from_auto" in error_text
+        )
+        if not mistral_common_kwarg_error:
+            raise
+
+        # Some Transformers/mistral-common version combinations route Mistral 3
+        # through MistralCommonTokenizer but then pass AutoTokenizer-only kwargs
+        # (notably _from_auto and fix_mistral_regex) to it.  Calling the selected
+        # tokenizer directly avoids those incompatible internal kwargs while
+        # preserving the native Tekken tokenizer used by Mistral 3 checkpoints.
+        # Resolve a Hub model ID to its cached snapshot first: mistral-common's
+        # own downloader calls list_repo_files even when HF_HUB_OFFLINE=1.
+        try:
+            from transformers import MistralCommonTokenizer
+        except ImportError:
+            # Older releases do not always re-export it at package level.
+            from transformers.tokenization_mistral_common import MistralCommonTokenizer
+
+        local_model_path = model_path
+        if not Path(model_path).is_dir():
+            from transformers.utils.hub import cached_file
+
+            cached_config = cached_file(model_path, "config.json", local_files_only=True)
+            local_model_path = str(Path(cached_config).parent)
+
+        return MistralCommonTokenizer.from_pretrained(local_model_path)
+    except TypeError as exc:
+        # Only retry when the kwarg itself is unsupported. Do not mask unrelated
+        # tokenizer failures such as SentencePiece receiving a missing path.
+        if "fix_mistral_regex" not in tokenizer_kwargs or "fix_mistral_regex" not in str(exc):
             raise
         tokenizer_kwargs.pop("fix_mistral_regex", None)
         return AutoTokenizer.from_pretrained(model_path, **tokenizer_kwargs)
@@ -453,8 +509,14 @@ def load_text_generation_model(model_path: str, *, model_kwargs: Dict):
                 "This Transformers install does not expose AutoModelForImageTextToText. "
                 "Mistral-Small-3.1 needs a multimodal generation class instead of AutoModelForCausalLM."
             ) from import_exc
+        fallback_model_path = model_path
+        if not Path(model_path).is_dir():
+            from transformers.utils.hub import cached_file
+
+            cached_config = cached_file(model_path, "config.json", local_files_only=True)
+            fallback_model_path = str(Path(cached_config).parent)
         try:
-            model = AutoModelForImageTextToText.from_pretrained(model_path, **model_kwargs)
+            model = AutoModelForImageTextToText.from_pretrained(fallback_model_path, **model_kwargs)
         except Exception as fallback_exc:
             raise ValueError(
                 "Failed to load this checkpoint as either AutoModelForCausalLM or "
@@ -464,20 +526,58 @@ def load_text_generation_model(model_path: str, *, model_kwargs: Dict):
         return model, "AutoModelForImageTextToText"
 
 
+def bos_prefix_ids(tokenizer) -> List[int]:
+    """[bos_id] if the tokenizer adds BOS by default (Gemma, Llama, Mistral, ...)."""
+    bos_id = getattr(tokenizer, "bos_token_id", None)
+    if bos_id is None:
+        return []
+    ids = tokenizer("a")["input_ids"]
+    return [bos_id] if ids and ids[0] == bos_id else []
+
+
+def _prepend_bos(tokenizer, encoded):
+    """Prepend BOS to a batch-of-one encoding (input_ids, attention_mask, offsets)."""
+    prefix = bos_prefix_ids(tokenizer)
+    if not prefix:
+        return encoded
+    bos = torch.tensor([prefix], dtype=encoded["input_ids"].dtype)
+    encoded["input_ids"] = torch.cat([bos, encoded["input_ids"]], dim=1)
+    encoded["attention_mask"] = torch.cat(
+        [torch.ones_like(bos), encoded["attention_mask"]], dim=1
+    )
+    if "offset_mapping" in encoded:
+        zero = torch.zeros((1, 1, 2), dtype=encoded["offset_mapping"].dtype)
+        encoded["offset_mapping"] = torch.cat([zero, encoded["offset_mapping"]], dim=1)
+    return encoded
+
+
+def count_prefix_tokens(tokenizer, text: str) -> int:
+    """Number of tokens (including BOS, if used) that encode ``text``."""
+    return len(bos_prefix_ids(tokenizer)) + len(tokenizer(text, add_special_tokens=False)["input_ids"])
+
+
 def tokenize_text(tokenizer, text: str):
+    # Revision: BOS is now prepended explicitly. Scoring without BOS badly
+    # degrades Gemma-family models (source of the ~1e4 Gemma-3 perplexities).
     try:
-        return tokenizer(
+        encoded = tokenizer(
             text,
             add_special_tokens=False,
             return_tensors="pt",
             return_offsets_mapping=True,
         )
-    except TypeError:
-        return tokenizer(
+    except (TypeError, ValueError) as exc:
+        # MistralCommonTokenizer reports unsupported call kwargs as ValueError,
+        # whereas several older tokenizers report them as TypeError. Only
+        # suppress the expected offsets incompatibility; propagate real errors.
+        if "return_offsets_mapping" not in str(exc):
+            raise
+        encoded = tokenizer(
             text,
             add_special_tokens=False,
             return_tensors="pt",
         )
+    return _prepend_bos(tokenizer, encoded)
 
 
 def spans_to_token_positions_by_prefix_lengths(
@@ -488,18 +588,9 @@ def spans_to_token_positions_by_prefix_lengths(
 ) -> List[int]:
     positions = set()
     for span_start, span_end in spans:
-        prefix_ids = tokenizer(
-            full_text[:span_start],
-            add_special_tokens=False,
-            return_tensors="pt",
-        )["input_ids"]
-        end_ids = tokenizer(
-            full_text[:span_end],
-            add_special_tokens=False,
-            return_tensors="pt",
-        )["input_ids"]
-        start_pos = int(prefix_ids.shape[1])
-        end_pos = int(end_ids.shape[1])
+        # rstrip: a trailing space would otherwise be counted as its own token
+        start_pos = count_prefix_tokens(tokenizer, full_text[:span_start].rstrip())
+        end_pos = count_prefix_tokens(tokenizer, full_text[:span_end])
         positions.update(range(start_pos, end_pos))
     return sorted(positions)
 
@@ -518,8 +609,7 @@ def build_sequence_bundle(
     full_input_ids = full_encoded["input_ids"].to(device)
     full_attention_mask = full_encoded["attention_mask"].to(device)
 
-    context_ids = tokenizer(context_text, add_special_tokens=False, return_tensors="pt")["input_ids"]
-    continuation_start = int(context_ids.shape[1])
+    continuation_start = count_prefix_tokens(tokenizer, context_text)
 
     shifted_spans = [
         (feature_text_offset + start, feature_text_offset + end) for start, end in feature_spans
@@ -926,14 +1016,13 @@ def main():
             )
         else:
             sae_full_text = join_segments(context_text, sae_continuation)
-            sae_encoded = tokenizer(sae_full_text, add_special_tokens=False, return_tensors="pt")
-            sae_context_ids = tokenizer(context_text, add_special_tokens=False, return_tensors="pt")["input_ids"]
+            sae_encoded = tokenize_text(tokenizer, sae_full_text)
             sae_bundle = SequenceBundle(
                 full_text=sae_full_text,
                 input_ids=sae_encoded["input_ids"].to(input_device),
                 attention_mask=sae_encoded["attention_mask"].to(input_device),
                 feature_token_positions=[],
-                continuation_start=int(sae_context_ids.shape[1]),
+                continuation_start=count_prefix_tokens(tokenizer, context_text),
             )
 
         clean_layer_outputs = capture_clean_mlp_outputs(
@@ -963,6 +1052,7 @@ def main():
         )
         clean_delta = clean_sae_logprob - clean_aae_logprob
 
+        noise_state = generator.get_state()
         corrupted_aae_embeds = build_noised_inputs_embeds(
             model,
             input_ids=aae_bundle.input_ids,
@@ -984,6 +1074,9 @@ def main():
         )
 
         if args.feature_source == "aae_context":
+            # Revision: reuse the same noise draw so both continuations are scored
+            # under an identically corrupted context.
+            generator.set_state(noise_state)
             corrupted_sae_embeds = build_noised_inputs_embeds(
                 model,
                 input_ids=sae_bundle.input_ids,

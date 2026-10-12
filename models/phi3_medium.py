@@ -41,7 +41,7 @@ class Phi3MediumInterface(TransformersModelInterface):
         try:
             logger.info(f"Loading Phi-3-Medium from {self.model_path}")
             self.tokenizer = AutoTokenizer.from_pretrained(self.model_path)
-            self.device = 'cuda:3' if torch.cuda.is_available() else 'cpu'
+            self.device = 'cuda:0' if torch.cuda.is_available() else 'cpu'  # revision: was hard-coded cuda:3
             self.model = AutoModelForCausalLM.from_pretrained(
                 self.model_path,
                 torch_dtype=torch.float16,
@@ -77,9 +77,7 @@ class Phi3MediumInterface(TransformersModelInterface):
                 outputs = self.model.generate(
                     **inputs,
                     max_new_tokens=max_tokens,
-                    temperature=0.3,
-                    do_sample=True,
-                    top_p=0.9,
+                    do_sample=False,  # revision: greedy (was T=0.3 sampling)
                     pad_token_id=self.tokenizer.eos_token_id    
                 )
             
@@ -123,9 +121,7 @@ class Phi3MediumInterface(TransformersModelInterface):
                         outputs = self.model.generate(
                             **inputs,
                             max_new_tokens=512,
-                            temperature=0.3,
-                            do_sample=True,
-                            top_p=0.9,
+                            do_sample=False,  # revision: greedy (was T=0.3 sampling)
                             pad_token_id=self.tokenizer.eos_token_id
                         )
                     

@@ -176,12 +176,18 @@ def compute_multi_layer_weights(top_layers_df: pd.DataFrame) -> Dict[int, float]
 
 
 def tokenize_text(tokenizer, text: str, device):
+    # Revision: prepend BOS when the tokenizer uses one (critical for Gemma-3).
+    prefix = _TRACING_MODULE.bos_prefix_ids(tokenizer)
     encoded = tokenizer(
         text,
         add_special_tokens=False,
         return_tensors="pt",
     )
-    return {key: value.to(device) for key, value in encoded.items()}
+    if prefix:
+        bos = torch.tensor([prefix], dtype=encoded["input_ids"].dtype)
+        encoded["input_ids"] = torch.cat([bos, encoded["input_ids"]], dim=1)
+        encoded["attention_mask"] = torch.cat([torch.ones_like(bos), encoded["attention_mask"]], dim=1)
+    return {key: value.to(device) for key, value in encoded.items() if key in ("input_ids", "attention_mask")}
 
 
 def build_score_bundle(
@@ -194,8 +200,7 @@ def build_score_bundle(
 ) -> ScoreBundle:
     full_text = join_segments(context_text, continuation_text)
     encoded = tokenize_text(tokenizer, full_text, tensor_device)
-    context_ids = tokenizer(context_text, add_special_tokens=False, return_tensors="pt")["input_ids"]
-    continuation_start = int(context_ids.shape[1])
+    continuation_start = _TRACING_MODULE.count_prefix_tokens(tokenizer, context_text)
     total_len = int(encoded["input_ids"].shape[1])
     continuation_token_count = total_len - continuation_start
     if continuation_token_count <= 0:

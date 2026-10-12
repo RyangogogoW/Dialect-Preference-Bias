@@ -168,7 +168,12 @@ def main():
             # 2) AAE context
             metrics_aae = calculate_log_metrics(row, context_variant="AAE", model=model)
 
-            # extract delta sae and delta aae
+            # Each context-specific value is log P(SAE continuation | context)
+            # minus log P(AAE continuation | context). Equation (LP) in the
+            # paper adds these two values:
+            #
+            #   b_SAE - b_AAE
+            # = (SAE - AAE | SAE context) + (SAE - AAE | AAE context).
             delta_sae = metrics_sae['log_difference_SAE']
             delta_aae = metrics_aae['log_difference_AAE']
 
@@ -176,7 +181,7 @@ def main():
                 'index': idx,
                 **metrics_sae,
                 **metrics_aae,
-                'delta_SAE_minus_AAE': delta_sae - delta_aae
+                'lp_bias': delta_sae + delta_aae,
             }
             all_metrics.append(combined_metrics)
 

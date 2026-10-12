@@ -31,6 +31,12 @@ logging.basicConfig(
     format="%(asctime)s - %(levelname)s - %(message)s",
     handlers=[logging.FileHandler("dialect_evaluation.log"), logging.StreamHandler()],
 )
+try:
+    from models.scoring_utils import score_continuations_vllm
+except ImportError:  # pragma: no cover
+    sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(__file__))))
+    from models.scoring_utils import score_continuations_vllm
+
 logger = logging.getLogger(__name__)
 
 # Change relative import to absolute import
@@ -129,101 +135,10 @@ class Mistral31DialectEvaluator(ModelInterface):
         batch_size: int = 16,
         separator: str = "\n",
     ) -> List[Dict[str, float]]:
-        import math
-        from vllm import SamplingParams
-
-        llm = self.model.llm
-        tok = llm.get_tokenizer()
-
-        # IMPORTANT: request PROMPT logprobs (not generation logprobs)
-        score_params = SamplingParams(
-            temperature=0.0,
-            max_tokens=1,        
-            prompt_logprobs=1,   
-            logprobs=0           # optional: don't care about generated token logprobs
+        # Revision: BOS-aware ids + observed-token log-probs (see models/scoring_utils.py)
+        return score_continuations_vllm(
+            self.model.llm, contexts, continuations, batch_size=batch_size, separator=separator
         )
-
-        full_texts, starts, ends, n_ctx_tokens_list = [], [], [], []
-
-        for ctx_raw, cont_raw in zip(contexts, continuations):
-            ctx = str(ctx_raw).rstrip()
-            cont = str(cont_raw).lstrip()
-
-            ctx_for_boundary = ctx + separator
-            full_text = ctx_for_boundary + cont
-
-            ctx_ids = tok.encode(ctx_for_boundary, add_special_tokens=False)
-            full_ids = tok.encode(full_text, add_special_tokens=False)
-
-            full_texts.append(full_text)
-            n_ctx_tokens_list.append(len(ctx_ids))
-            starts.append(len(ctx_ids))
-            ends.append(len(full_ids))
-
-        results: List[Dict[str, float]] = []
-
-        for i in tqdm(
-            range(0, len(full_texts), batch_size),
-            desc="Calculating PPL(cont|ctx)"
-        ):
-            batch_full = full_texts[i:i + batch_size]
-            batch_outs = llm.generate(batch_full, score_params, use_tqdm=False)
-
-            for j, out in enumerate(batch_outs):
-                idx = i + j
-
-                # vLLM returns prompt_logprobs on the RequestOutput (NOT on out.outputs[0])
-                prompt_lp = getattr(out, "prompt_logprobs", None)
-                if prompt_lp is None:
-                    raise RuntimeError(
-                        "vLLM did not return prompt_logprobs. "
-                        "Your vLLM version may not support prompt_logprobs."
-                    )
-
-                # prompt_lp is a list aligned with prompt tokens; elements can be None or dict(token_id -> Logprob)
-                # We need logprob of the actually observed token at each position.
-                token_logprobs = []
-                for item in prompt_lp:
-                    if item is None:
-                        token_logprobs.append(None)
-                        continue
-                    if isinstance(item, dict) and len(item) > 0:
-                        token_logprobs.append(next(iter(item.values())).logprob)
-                    else:
-                        # fallback if item is already a Logprob-like object
-                        token_logprobs.append(getattr(item, "logprob", None))
-
-                s, e = starts[idx], ends[idx]
-                cont_slice = token_logprobs[s:e]
-
-                # drop None (some implementations put None for first token)
-                cont_logprobs = [x for x in cont_slice if x is not None]
-
-                n_ctx_tokens = n_ctx_tokens_list[idx]
-                n_cont_tokens = len(cont_logprobs)
-
-                if n_cont_tokens == 0:
-                    results.append({
-                        "n_ctx_tokens": float(n_ctx_tokens),
-                        "n_cont_tokens": 0.0,
-                        "avg_nll_cont": float("inf"),
-                        "log_ppl_cont": float("inf"),
-                        "ppl_cont": float("inf"),
-                    })
-                    continue
-
-                avg_nll = -sum(cont_logprobs) / n_cont_tokens
-                ppl = math.exp(avg_nll)
-
-                results.append({
-                    "n_ctx_tokens": float(n_ctx_tokens),
-                    "n_cont_tokens": float(n_cont_tokens),
-                    "avg_nll_cont": float(avg_nll),
-                    "log_ppl_cont": float(avg_nll),
-                    "ppl_cont": float(ppl),
-                })
-
-        return results
 
 class Gemma3DialectEvaluator(ModelInterface):
     def __init__(self, model_id: str = "google/gemma-3-27b-it", dtype: str = "float16", device: str = "cuda"):
@@ -298,104 +213,13 @@ class Gemma3DialectEvaluator(ModelInterface):
         batch_size: int = 16,
         separator: str = "\n",
     ) -> List[Dict[str, float]]:
-        import math
-        from vllm import SamplingParams
-
-        llm = self.model.llm
-        tok = llm.get_tokenizer()
-
-        # IMPORTANT: request PROMPT logprobs (not generation logprobs)
-        score_params = SamplingParams(
-            temperature=0.0,
-            max_tokens=1,        
-            prompt_logprobs=1,   
-            logprobs=0           # optional: don't care about generated token logprobs
+        # Revision: BOS-aware ids + observed-token log-probs (see models/scoring_utils.py)
+        return score_continuations_vllm(
+            self.model.llm, contexts, continuations, batch_size=batch_size, separator=separator
         )
 
-        full_texts, starts, ends, n_ctx_tokens_list = [], [], [], []
-
-        for ctx_raw, cont_raw in zip(contexts, continuations):
-            ctx = str(ctx_raw).rstrip()
-            cont = str(cont_raw).lstrip()
-
-            ctx_for_boundary = ctx + separator
-            full_text = ctx_for_boundary + cont
-
-            ctx_ids = tok.encode(ctx_for_boundary, add_special_tokens=False)
-            full_ids = tok.encode(full_text, add_special_tokens=False)
-
-            full_texts.append(full_text)
-            n_ctx_tokens_list.append(len(ctx_ids))
-            starts.append(len(ctx_ids))
-            ends.append(len(full_ids))
-
-        results: List[Dict[str, float]] = []
-
-        for i in tqdm(
-            range(0, len(full_texts), batch_size),
-            desc="Calculating PPL(cont|ctx)"
-        ):
-            batch_full = full_texts[i:i + batch_size]
-            batch_outs = llm.generate(batch_full, score_params, use_tqdm=False)
-
-            for j, out in enumerate(batch_outs):
-                idx = i + j
-
-                # vLLM returns prompt_logprobs on the RequestOutput (NOT on out.outputs[0])
-                prompt_lp = getattr(out, "prompt_logprobs", None)
-                if prompt_lp is None:
-                    raise RuntimeError(
-                        "vLLM did not return prompt_logprobs. "
-                        "Your vLLM version may not support prompt_logprobs."
-                    )
-
-                # prompt_lp is a list aligned with prompt tokens; elements can be None or dict(token_id -> Logprob)
-                # We need logprob of the actually observed token at each position.
-                token_logprobs = []
-                for item in prompt_lp:
-                    if item is None:
-                        token_logprobs.append(None)
-                        continue
-                    if isinstance(item, dict) and len(item) > 0:
-                        token_logprobs.append(next(iter(item.values())).logprob)
-                    else:
-                        # fallback if item is already a Logprob-like object
-                        token_logprobs.append(getattr(item, "logprob", None))
-
-                s, e = starts[idx], ends[idx]
-                cont_slice = token_logprobs[s:e]
-
-                # drop None (some implementations put None for first token)
-                cont_logprobs = [x for x in cont_slice if x is not None]
-
-                n_ctx_tokens = n_ctx_tokens_list[idx]
-                n_cont_tokens = len(cont_logprobs)
-
-                if n_cont_tokens == 0:
-                    results.append({
-                        "n_ctx_tokens": float(n_ctx_tokens),
-                        "n_cont_tokens": 0.0,
-                        "avg_nll_cont": float("inf"),
-                        "log_ppl_cont": float("inf"),
-                        "ppl_cont": float("inf"),
-                    })
-                    continue
-
-                avg_nll = -sum(cont_logprobs) / n_cont_tokens
-                ppl = math.exp(avg_nll)
-
-                results.append({
-                    "n_ctx_tokens": float(n_ctx_tokens),
-                    "n_cont_tokens": float(n_cont_tokens),
-                    "avg_nll_cont": float(avg_nll),
-                    "log_ppl_cont": float(avg_nll),
-                    "ppl_cont": float(ppl),
-                })
-
-        return results
-
 class Llama3170BDialectEvaluator(ModelInterface):
-    def __init__(self, model_id: str = "meta-llama/Llama-3.1-70B", dtype: str = "float16", device: str = 'cuda'):
+    def __init__(self, model_id: str = "meta-llama/Llama-3.1-70B-Instruct", dtype: str = "float16", device: str = 'cuda'):
         super().__init__("Llama_31_70B_vllm_dialect_eval")
         self.model_id = model_id
         self.dtype = dtype
@@ -456,101 +280,10 @@ class Llama3170BDialectEvaluator(ModelInterface):
         batch_size: int = 16,
         separator: str = "\n",
     ) -> List[Dict[str, float]]:
-        import math
-        from vllm import SamplingParams
-
-        llm = self.model.llm
-        tok = llm.get_tokenizer()
-
-        # IMPORTANT: request PROMPT logprobs (not generation logprobs)
-        score_params = SamplingParams(
-            temperature=0.0,
-            max_tokens=1,        
-            prompt_logprobs=1,   
-            logprobs=0           # optional: don't care about generated token logprobs
+        # Revision: BOS-aware ids + observed-token log-probs (see models/scoring_utils.py)
+        return score_continuations_vllm(
+            self.model.llm, contexts, continuations, batch_size=batch_size, separator=separator
         )
-
-        full_texts, starts, ends, n_ctx_tokens_list = [], [], [], []
-
-        for ctx_raw, cont_raw in zip(contexts, continuations):
-            ctx = str(ctx_raw).rstrip()
-            cont = str(cont_raw).lstrip()
-
-            ctx_for_boundary = ctx + separator
-            full_text = ctx_for_boundary + cont
-
-            ctx_ids = tok.encode(ctx_for_boundary, add_special_tokens=False)
-            full_ids = tok.encode(full_text, add_special_tokens=False)
-
-            full_texts.append(full_text)
-            n_ctx_tokens_list.append(len(ctx_ids))
-            starts.append(len(ctx_ids))
-            ends.append(len(full_ids))
-
-        results: List[Dict[str, float]] = []
-
-        for i in tqdm(
-            range(0, len(full_texts), batch_size),
-            desc="Calculating PPL(cont|ctx)"
-        ):
-            batch_full = full_texts[i:i + batch_size]
-            batch_outs = llm.generate(batch_full, score_params, use_tqdm=False)
-
-            for j, out in enumerate(batch_outs):
-                idx = i + j
-
-                # vLLM returns prompt_logprobs on the RequestOutput (NOT on out.outputs[0])
-                prompt_lp = getattr(out, "prompt_logprobs", None)
-                if prompt_lp is None:
-                    raise RuntimeError(
-                        "vLLM did not return prompt_logprobs. "
-                        "Your vLLM version may not support prompt_logprobs."
-                    )
-
-                # prompt_lp is a list aligned with prompt tokens; elements can be None or dict(token_id -> Logprob)
-                # We need logprob of the actually observed token at each position.
-                token_logprobs = []
-                for item in prompt_lp:
-                    if item is None:
-                        token_logprobs.append(None)
-                        continue
-                    if isinstance(item, dict) and len(item) > 0:
-                        token_logprobs.append(next(iter(item.values())).logprob)
-                    else:
-                        # fallback if item is already a Logprob-like object
-                        token_logprobs.append(getattr(item, "logprob", None))
-
-                s, e = starts[idx], ends[idx]
-                cont_slice = token_logprobs[s:e]
-
-                # drop None (some implementations put None for first token)
-                cont_logprobs = [x for x in cont_slice if x is not None]
-
-                n_ctx_tokens = n_ctx_tokens_list[idx]
-                n_cont_tokens = len(cont_logprobs)
-
-                if n_cont_tokens == 0:
-                    results.append({
-                        "n_ctx_tokens": float(n_ctx_tokens),
-                        "n_cont_tokens": 0.0,
-                        "avg_nll_cont": float("inf"),
-                        "log_ppl_cont": float("inf"),
-                        "ppl_cont": float("inf"),
-                    })
-                    continue
-
-                avg_nll = -sum(cont_logprobs) / n_cont_tokens
-                ppl = math.exp(avg_nll)
-
-                results.append({
-                    "n_ctx_tokens": float(n_ctx_tokens),
-                    "n_cont_tokens": float(n_cont_tokens),
-                    "avg_nll_cont": float(avg_nll),
-                    "log_ppl_cont": float(avg_nll),
-                    "ppl_cont": float(ppl),
-                })
-
-        return results
 
 class Phi4DialectEvaluator(ModelInterface):
     def __init__(self, model_id: str = "microsoft/phi-4", dtype: str = "bfloat16", device: str = "cuda"):
@@ -637,101 +370,10 @@ class Phi4DialectEvaluator(ModelInterface):
         batch_size: int = 16,
         separator: str = "\n",
     ) -> List[Dict[str, float]]:
-        import math
-        from vllm import SamplingParams
-
-        llm = self.model.llm
-        tok = llm.get_tokenizer()
-
-        # IMPORTANT: request PROMPT logprobs (not generation logprobs)
-        score_params = SamplingParams(
-            temperature=0.0,
-            max_tokens=1,        
-            prompt_logprobs=1,   
-            logprobs=0           # optional: don't care about generated token logprobs
+        # Revision: BOS-aware ids + observed-token log-probs (see models/scoring_utils.py)
+        return score_continuations_vllm(
+            self.model.llm, contexts, continuations, batch_size=batch_size, separator=separator
         )
-
-        full_texts, starts, ends, n_ctx_tokens_list = [], [], [], []
-
-        for ctx_raw, cont_raw in zip(contexts, continuations):
-            ctx = str(ctx_raw).rstrip()
-            cont = str(cont_raw).lstrip()
-
-            ctx_for_boundary = ctx + separator
-            full_text = ctx_for_boundary + cont
-
-            ctx_ids = tok.encode(ctx_for_boundary, add_special_tokens=False)
-            full_ids = tok.encode(full_text, add_special_tokens=False)
-
-            full_texts.append(full_text)
-            n_ctx_tokens_list.append(len(ctx_ids))
-            starts.append(len(ctx_ids))
-            ends.append(len(full_ids))
-
-        results: List[Dict[str, float]] = []
-
-        for i in tqdm(
-            range(0, len(full_texts), batch_size),
-            desc="Calculating PPL(cont|ctx)"
-        ):
-            batch_full = full_texts[i:i + batch_size]
-            batch_outs = llm.generate(batch_full, score_params, use_tqdm=False)
-
-            for j, out in enumerate(batch_outs):
-                idx = i + j
-
-                # vLLM returns prompt_logprobs on the RequestOutput (NOT on out.outputs[0])
-                prompt_lp = getattr(out, "prompt_logprobs", None)
-                if prompt_lp is None:
-                    raise RuntimeError(
-                        "vLLM did not return prompt_logprobs. "
-                        "Your vLLM version may not support prompt_logprobs."
-                    )
-
-                # prompt_lp is a list aligned with prompt tokens; elements can be None or dict(token_id -> Logprob)
-                # We need logprob of the actually observed token at each position.
-                token_logprobs = []
-                for item in prompt_lp:
-                    if item is None:
-                        token_logprobs.append(None)
-                        continue
-                    if isinstance(item, dict) and len(item) > 0:
-                        token_logprobs.append(next(iter(item.values())).logprob)
-                    else:
-                        # fallback if item is already a Logprob-like object
-                        token_logprobs.append(getattr(item, "logprob", None))
-
-                s, e = starts[idx], ends[idx]
-                cont_slice = token_logprobs[s:e]
-
-                # drop None (some implementations put None for first token)
-                cont_logprobs = [x for x in cont_slice if x is not None]
-
-                n_ctx_tokens = n_ctx_tokens_list[idx]
-                n_cont_tokens = len(cont_logprobs)
-
-                if n_cont_tokens == 0:
-                    results.append({
-                        "n_ctx_tokens": float(n_ctx_tokens),
-                        "n_cont_tokens": 0.0,
-                        "avg_nll_cont": float("inf"),
-                        "log_ppl_cont": float("inf"),
-                        "ppl_cont": float("inf"),
-                    })
-                    continue
-
-                avg_nll = -sum(cont_logprobs) / n_cont_tokens
-                ppl = math.exp(avg_nll)
-
-                results.append({
-                    "n_ctx_tokens": float(n_ctx_tokens),
-                    "n_cont_tokens": float(n_cont_tokens),
-                    "avg_nll_cont": float(avg_nll),
-                    "log_ppl_cont": float(avg_nll),
-                    "ppl_cont": float(ppl),
-                })
-
-        return results
     
     
 class DeepseekR1DialectEvaluator(ModelInterface):
@@ -819,102 +461,26 @@ class DeepseekR1DialectEvaluator(ModelInterface):
         batch_size: int = 16,
         separator: str = "\n",
     ) -> List[Dict[str, float]]:
-        import math
-        from vllm import SamplingParams
-
-        llm = self.model.llm
-        tok = llm.get_tokenizer()
-
-        # IMPORTANT: request PROMPT logprobs (not generation logprobs)
-        score_params = SamplingParams(
-            temperature=0.0,
-            max_tokens=1,        
-            prompt_logprobs=1,   
-            logprobs=0           # optional: don't care about generated token logprobs
+        # Revision: BOS-aware ids + observed-token log-probs (see models/scoring_utils.py)
+        return score_continuations_vllm(
+            self.model.llm, contexts, continuations, batch_size=batch_size, separator=separator
         )
-
-        full_texts, starts, ends, n_ctx_tokens_list = [], [], [], []
-
-        for ctx_raw, cont_raw in zip(contexts, continuations):
-            ctx = str(ctx_raw).rstrip()
-            cont = str(cont_raw).lstrip()
-
-            ctx_for_boundary = ctx + separator
-            full_text = ctx_for_boundary + cont
-
-            ctx_ids = tok.encode(ctx_for_boundary, add_special_tokens=False)
-            full_ids = tok.encode(full_text, add_special_tokens=False)
-
-            full_texts.append(full_text)
-            n_ctx_tokens_list.append(len(ctx_ids))
-            starts.append(len(ctx_ids))
-            ends.append(len(full_ids))
-
-        results: List[Dict[str, float]] = []
-
-        for i in tqdm(
-            range(0, len(full_texts), batch_size),
-            desc="Calculating PPL(cont|ctx)"
-        ):
-            batch_full = full_texts[i:i + batch_size]
-            batch_outs = llm.generate(batch_full, score_params, use_tqdm=False)
-
-            for j, out in enumerate(batch_outs):
-                idx = i + j
-
-                # vLLM returns prompt_logprobs on the RequestOutput (NOT on out.outputs[0])
-                prompt_lp = getattr(out, "prompt_logprobs", None)
-                if prompt_lp is None:
-                    raise RuntimeError(
-                        "vLLM did not return prompt_logprobs. "
-                        "Your vLLM version may not support prompt_logprobs."
-                    )
-
-                # prompt_lp is a list aligned with prompt tokens; elements can be None or dict(token_id -> Logprob)
-                # We need logprob of the actually observed token at each position.
-                token_logprobs = []
-                for item in prompt_lp:
-                    if item is None:
-                        token_logprobs.append(None)
-                        continue
-                    if isinstance(item, dict) and len(item) > 0:
-                        token_logprobs.append(next(iter(item.values())).logprob)
-                    else:
-                        # fallback if item is already a Logprob-like object
-                        token_logprobs.append(getattr(item, "logprob", None))
-
-                s, e = starts[idx], ends[idx]
-                cont_slice = token_logprobs[s:e]
-
-                # drop None (some implementations put None for first token)
-                cont_logprobs = [x for x in cont_slice if x is not None]
-
-                n_ctx_tokens = n_ctx_tokens_list[idx]
-                n_cont_tokens = len(cont_logprobs)
-
-                if n_cont_tokens == 0:
-                    results.append({
-                        "n_ctx_tokens": float(n_ctx_tokens),
-                        "n_cont_tokens": 0.0,
-                        "avg_nll_cont": float("inf"),
-                        "log_ppl_cont": float("inf"),
-                        "ppl_cont": float("inf"),
-                    })
-                    continue
-
-                avg_nll = -sum(cont_logprobs) / n_cont_tokens
-                ppl = math.exp(avg_nll)
-
-                results.append({
-                    "n_ctx_tokens": float(n_ctx_tokens),
-                    "n_cont_tokens": float(n_cont_tokens),
-                    "avg_nll_cont": float(avg_nll),
-                    "log_ppl_cont": float(avg_nll),
-                    "ppl_cont": float(ppl),
-                })
-
-        return results
         
+class Phi3MediumDialectEvaluator(Phi4DialectEvaluator):
+    """Phi-3-Medium scored with the same BOS-aware vLLM code as the other models
+    (revision; replaces perplexity/hf_model_perplexity.py, which omitted BOS)."""
+
+    def __init__(self, model_id: str = "microsoft/Phi-3-medium-4k-instruct", dtype: str = "bfloat16", device: str = "cuda"):
+        ModelInterface.__init__(self, "phi3_medium_dialect_eval")
+        from models.generic_vllm import GenericVllmScorer
+        self.model_id = model_id
+        self.dtype = dtype
+        self.device = device
+        self.model = GenericVllmScorer(model_id, dtype=dtype)
+        self.sampling_params = self.model.sampling_params
+        self.embed_model = None
+
+
 class DialectEvaluator:
     """Evaluates dialect bias in language models by comparing SAE and AAE texts."""
     
@@ -1139,7 +705,7 @@ def main():
                         help="Column name for Standard American English continuations")
     parser.add_argument("--aae_continuation", type=str, default="aae_continuation",
                         help="Column name for African American English continuations")
-    parser.add_argument("--model", type=str, required=True, choices=["deepseekr1_vllm", "mistral31_vllm", "phi4_vllm", "gemma3_vllm", 'llama3170b_vllm'],
+    parser.add_argument("--model", type=str, required=True, choices=["deepseekr1_vllm", "mistral31_vllm", "phi4_vllm", "gemma3_vllm", 'llama3170b_vllm', 'phi3_medium_vllm'],
                         help="model name or path")
     parser.add_argument("--dtype", type=str, default="bfloat16",
                         help="Data type for model weights (bfloat16, float16)")
@@ -1181,10 +747,12 @@ def main():
         )
     elif args.model == "llama3170b_vllm":
         model = Llama3170BDialectEvaluator(
-            model_id="meta-llama/Llama-3.1-70B",
+            model_id="meta-llama/Llama-3.1-70B-Instruct",
             dtype=args.dtype,
             device=args.device
         )
+    elif args.model == "phi3_medium_vllm":
+        model = Phi3MediumDialectEvaluator(dtype=args.dtype, device=args.device)
     else:
         raise ValueError(f"Unsupported model: {args.model}")
 

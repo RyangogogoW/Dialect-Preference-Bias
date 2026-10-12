@@ -33,6 +33,69 @@ logging.basicConfig(level=logging.INFO,
                     ])
 logger = logging.getLogger(__name__)
 
+# ---------------------------------------------------------------------------
+# Revision: batched forced choice for vLLM models.
+# The original loop sends one prompt at a time. We first run each model's own
+# get_continuation_preference with a recording stub to capture its exact prompt
+# and A/B label map, generate all prompts of a chunk in one vLLM call, parse
+# them, and fall back to the original single-item method (with its retries)
+# for anything that does not parse. Prompts, option order and seeds are
+# therefore identical to the sequential version.
+# ---------------------------------------------------------------------------
+import re as _re
+
+
+def _supports_batched_mc(model) -> bool:
+    return hasattr(model, "llm") and hasattr(model, "batch_call_model")
+
+
+def _capture_prompt(model, kwargs):
+    captured = []
+    real = model.call_model
+    model.call_model = lambda text, *a, **k: (captured.append(text), "")[1]
+    logging.disable(logging.WARNING)          # the stub's empty answers would spam warnings
+    try:
+        out = model.get_continuation_preference(**kwargs)
+    finally:
+        model.call_model = real
+        logging.disable(logging.NOTSET)
+    return captured[0], {"A": out["A_is"], "B": out["B_is"]}
+
+
+def _parse_ab(model, response: str):
+    if hasattr(model, "_extract_answer"):          # DeepSeek-R1 (reasoning traces)
+        c = model._extract_answer(response, ["A", "B"])
+        return c if c in ("A", "B") else None
+    r = response.strip().upper()
+    if r in ("A", "B"):
+        return r
+    m = _re.search(r"\b([AB])\b", r)
+    return m.group(1) if m else None
+
+
+def batched_preferences(model, jobs, gen_batch_size):
+    """jobs: list of kwargs for get_continuation_preference (with their rng)."""
+    import copy
+    prompts, maps = [], []
+    for kw in jobs:
+        kw_dry = dict(kw)
+        kw_dry["rng"] = copy.deepcopy(kw["rng"])   # keep the caller's rng untouched
+        p, m = _capture_prompt(model, kw_dry)
+        prompts.append(p)
+        maps.append(m)
+    responses = model.batch_call_model(prompts, batch_size=gen_batch_size)
+    results = []
+    for kw, m, resp in zip(jobs, maps, responses):
+        choice = _parse_ab(model, resp)
+        if choice is not None:
+            results.append({"preferred": m[choice], "A_is": m["A"], "B_is": m["B"], "raw_response": resp[-200:]})
+        else:
+            kw_retry = dict(kw)
+            kw_retry["rng"] = copy.deepcopy(kw["rng"])
+            results.append(model.get_continuation_preference(**kw_retry))
+    return results
+
+
 def load_dataset(filepath: str, num_samples: Optional[int] = None) -> pd.DataFrame:
     """
     Load the preference multiple choice dataset from a CSV file.
@@ -109,6 +172,8 @@ def main():
     parser.add_argument("--samples", "-s", type=int, default=None, help="Number of samples to process (default: all)")
     parser.add_argument("--batch-size", "-b", type=int, default=100, help="Batch size for processing (default: 100)")
     parser.add_argument("--api-key", "-k", help="API key for the selected model (if applicable)")
+    parser.add_argument("--gen-batch-size", type=int, default=256, help="Prompts per vLLM generate call in batched mode")
+    parser.add_argument("--sequential", action="store_true", help="Disable batched vLLM forced choice (original behaviour)")
     parser.add_argument("--sae-context-column", default="sae_context", help="Column name containing SAE context")
     parser.add_argument("--aae-context-column", default="aae_context", help="Column name containing AAE context")
     parser.add_argument("--sae-cont-column", default="sae_continuation", help="Column name containing SAE continuation")
@@ -143,8 +208,41 @@ def main():
     outputs_sae: List[Dict[str, Any]] = []
     outputs_aae: List[Dict[str, Any]] = []
 
+    use_batched = _supports_batched_mc(model) and not args.sequential
+    logger.info(f"Forced choice mode: {'batched (vLLM)' if use_batched else 'sequential'}")
+
     for batch in tqdm(chunked_iter(list(enumerate(rows)), args.batch_size),
                     total=(total + args.batch_size - 1) // args.batch_size):
+
+        if use_batched:
+            jobs, meta = [], []
+            for idx, row in batch:
+                c_sae = str(row[args.sae_context_column]).strip()
+                c_aae = str(row[args.aae_context_column]).strip()
+                y_sae = str(row[args.sae_cont_column]).strip()
+                y_aae = str(row[args.aae_cont_column]).strip()
+                rng = random.Random(idx)   # same seeding as the sequential loop:
+                rng_sae = random.Random(); rng_sae.setstate(rng.getstate()); rng.random()
+                rng_aae = random.Random(); rng_aae.setstate(rng.getstate())
+                for variant, r in (("SAE", rng_sae), ("AAE", rng_aae)):
+                    jobs.append(dict(context_sae=c_sae, continuation_sae=y_sae, context_aae=c_aae,
+                                     continuation_aae=y_aae, context_variant=variant, rng=r))
+                    meta.append((idx, variant, c_sae, c_aae, y_sae, y_aae))
+            try:
+                prefs = batched_preferences(model, jobs, args.gen_batch_size)
+            except Exception as e:
+                logger.error(f"Batched forced choice failed ({e}); falling back to sequential for this chunk")
+                prefs = [model.get_continuation_preference(**j) for j in jobs]
+            for (idx, variant, c_sae, c_aae, y_sae, y_aae), pref in zip(meta, prefs):
+                rec = {
+                    'index': idx, 'context_variant': variant,
+                    'sae_context': c_sae, 'aae_context': c_aae,
+                    'sae_continuation': y_sae, 'aae_continuation': y_aae,
+                    'preferred': pref['preferred'], 'A_is': pref['A_is'], 'B_is': pref['B_is'],
+                    'raw_response': pref.get('raw_response', ''),
+                }
+                (outputs_sae if variant == "SAE" else outputs_aae).append(rec)
+            continue
 
         for idx, row in batch:
             context_sae = str(row[args.sae_context_column]).strip()
